@@ -2,7 +2,8 @@
 fake TV DVD and writes small fake .mkv files.
 
 Set FAKE_FAIL_ONCE to a marker-file path to make title 1 fail on its first rip,
-and FAKE_CALL_LOG to a file path to record each rip command.
+and FAKE_CALL_LOG to a file path to record each rip command as "title:minlength".
+Like MakeMKV, a minimum length renumbers the titles that are left.
 """
 
 import os
@@ -55,7 +56,7 @@ def main(argv):
         which, out = args[2], Path(args[3])
         if log := os.environ.get("FAKE_CALL_LOG"):
             with open(log, "a") as f:
-                f.write(which + "\n")
+                f.write(f"{which}:{minlength}\n")
         marker = os.environ.get("FAKE_FAIL_ONCE")
         titles = range(len(visible)) if which == "all" else [int(which)]
         failed = 0

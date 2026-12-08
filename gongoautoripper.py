@@ -551,15 +551,62 @@ def assign_names(titles: list[Title], mode: str, template: str, whole_template: 
     return episode
 
 
-def rip_in_one_run(pending: list[Title], all_titles: list[Title], scan_seconds: float,
-                   bytes_per_second: float = DISC_READ_BYTES_PER_SECOND) -> bool:
-    """MakeMKV re-scans the whole disc every time it starts. Ripping every title in one run
-    scans once but also copies the titles we don't need; pick whichever should be quicker."""
-    if len(pending) < 2:
-        return False
+@dataclass
+class RipRun:
+    titles: list[Title]
+    # None: one title on its own. A number: every title on the disc longer than this many
+    # seconds, in one MakeMKV run (0 means every title).
+    minlength: int | None = None
+
+
+def _in_run(t: Title, minlength: int) -> bool:
+    return minlength == 0 or t.duration > minlength
+
+
+def _safe_minlength(shortest: int, all_titles: list[Title]) -> int:
+    """A --minlength that keeps every title of at least `shortest` seconds. Durations are
+    listed in whole seconds, so a title listed at exactly the cut-off could fall either side
+    of it; move the cut-off down until none is, so it's certain which titles a run rips."""
+    cut = shortest - 1
+    while cut > 0 and any(t.duration == cut for t in all_titles):
+        cut -= 1
+    return max(cut, 0)
+
+
+def plan_rip_runs(pending: list[Title], all_titles: list[Title], scan_seconds: float,
+                  bytes_per_second: float = DISC_READ_BYTES_PER_SECOND) -> list[RipRun]:
+    """MakeMKV re-scans the whole disc every time it starts, and it can rip either one title or
+    every title above a minimum length. Find the minimum length that rips the most wanted titles
+    in one run for the least unwanted video, ripping the rest one at a time; or rip every title
+    on its own, if that should be quicker."""
+    best = [RipRun([t]) for t in pending]
+    best_cost = len(pending) * scan_seconds
     wanted = {t.index for t in pending}
-    unneeded = sum(t.size_bytes for t in all_titles if t.index not in wanted)
-    return unneeded / bytes_per_second < (len(pending) - 1) * scan_seconds
+    for shortest in sorted({t.duration for t in pending}):
+        cut = _safe_minlength(shortest, all_titles)
+        group = [t for t in pending if _in_run(t, cut)]
+        if len(group) < 2:
+            continue
+        rest = [t for t in pending if not _in_run(t, cut)]
+        unneeded = sum(t.size_bytes for t in all_titles if _in_run(t, cut) and t.index not in wanted)
+        cost = (1 + len(rest)) * scan_seconds + unneeded / bytes_per_second
+        if cost < best_cost:
+            best, best_cost = [RipRun(group, cut)] + [RipRun([t]) for t in rest], cost
+    return best
+
+
+def run_output_files(minlength: int, all_titles: list[Title], added: dict[str, int]) -> dict[int, str]:
+    """Title index -> the file a minimum-length run saves it as. MakeMKV numbers only the titles
+    it keeps, so the title numbers (and the _tNN in the file names) differ from the full scan.
+    Where the run said "File X was added as title #N", that number is used; otherwise the
+    kept titles are counted in scan order, which is how MakeMKV numbers them."""
+    kept = [t for t in sorted(all_titles, key=lambda t: t.index) if _in_run(t, minlength)]
+    names = {}
+    for number, t in enumerate(kept):
+        number = added.get(t.source, number) if t.source else number
+        if t.output_file and re.search(r"_t\d+\.mkv$", t.output_file):
+            names[t.index] = re.sub(r"_t\d+\.mkv$", f"_t{number:02}.mkv", t.output_file)
+    return names
 
 
 def unique_path(path: Path) -> Path:
@@ -619,9 +666,9 @@ class MakeMKV:
     def info(self, disc: int) -> DiscInfo:
         return parse_info(self.run(["--cache=1", "--minlength=0", "info", f"disc:{disc}"])[1])
 
-    def rip(self, disc: int, title: int | str, out_dir: Path, on_line) -> int:
-        """Rip one title, or every title with title="all"."""
-        args = ["--progress=-same", "--minlength=0", "mkv", f"disc:{disc}", str(title), str(out_dir)]
+    def rip(self, disc: int, title: int | str, out_dir: Path, on_line, minlength: int = 0) -> int:
+        """Rip one title, or with title="all" every title longer than minlength seconds."""
+        args = ["--progress=-same", f"--minlength={minlength}", "mkv", f"disc:{disc}", str(title), str(out_dir)]
         return self.run(args, on_line, keep=False)[0]
 
 
@@ -1114,13 +1161,19 @@ class RipSession:
 
     def _rip(self, pending: list[Title], mode: str, disc_no: int, all_titles: list[Title]) -> list[Title]:
         rip_dir, parts_dir = self._tmp / "rip", self._tmp / "parts"
-        one_run = rip_in_one_run(pending, all_titles, self.scan_seconds)
-        if one_run:
-            self.log(f"  Ripping all {len(all_titles)} titles in one MakeMKV run so the disc is only scanned "
-                     f"once; the {len(all_titles) - len(pending)} not needed are deleted afterwards.")
-        batches = [pending] if one_run else [[t] for t in pending]
+        runs = plan_rip_runs(pending, all_titles, self.scan_seconds)
+        if group := next((r for r in runs if r.minlength is not None), None):
+            which = f"every title over {fmt_duration(group.minlength)}" if group.minlength else "every title"
+            extra = sum(1 for t in all_titles if _in_run(t, group.minlength)) - len(group.titles)
+            note = f"; the {extra} not needed are deleted afterwards" if extra else ""
+            rest = f" The other {len(runs) - 1} are ripped one at a time." if len(runs) > 1 else ""
+            self.log(f"  Ripping {len(group.titles)} titles in one MakeMKV run ({which} on the disc), so the disc "
+                     f"is only scanned once for them{note}.{rest}")
+        batches = [r.titles for r in runs]
         failed = []
-        for n, batch in enumerate(batches):
+        for n, run in enumerate(runs):
+            batch = run.titles
+            one_run = run.minlength is not None
             self._check_stop()
             shutil.rmtree(rip_dir, ignore_errors=True)
             rip_dir.mkdir(parents=True, exist_ok=True)
@@ -1153,12 +1206,17 @@ class RipSession:
                     if not (f[0].isdigit() and int(f[0]) in QUIET_MSG_CODES):
                         self.log(f"  MakeMKV: {f[3]}")
 
-            code = self.mkv.rip(self.cfg.drive.index, "all" if one_run else batch[0].index, rip_dir, on_line)
+            code = self.mkv.rip(self.cfg.drive.index, "all" if one_run else batch[0].index, rip_dir, on_line,
+                                minlength=run.minlength or 0)
             self._check_stop()
             self._log_speed(rip_dir, copy_started, code)
+            if one_run:
+                added = {m[1]: int(m[2]) for m in (re.match(r"File (\S+) was added as title #(\d+)", s)
+                                                   for s in messages) if m}
+                outputs = run_output_files(run.minlength, all_titles, added)
             for t in batch:
                 name = f"part {t.part} of {t.filename}" if mode == WHOLE else t.filename
-                src = self._ripped_file(t, rip_dir, one_run, code, messages)
+                src = self._ripped_file(t, rip_dir, outputs.get(t.index, "") if one_run else None, code, messages)
                 if src is None:
                     self.log(f"  FAILED: title {t.index} -> {name} (MakeMKV exit code {code})")
                     self.emit("row", (t.index, "FAILED"))
@@ -1188,19 +1246,20 @@ class RipSession:
             self.log(f"  Copied at {copied / seconds / 1e6:.1f} MB/s.")
 
     @staticmethod
-    def _ripped_file(t: Title, rip_dir: Path, one_run: bool, code: int, messages: list[str]) -> Path | None:
-        """The file MakeMKV made for a title, or None if it failed."""
-        if one_run:
-            src = rip_dir / t.output_file if t.output_file else None
+    def _ripped_file(t: Title, rip_dir: Path, run_file: str | None, code: int, messages: list[str]) -> Path | None:
+        """The file MakeMKV made for a title, or None if it failed. run_file is the title's file
+        name in a run of several titles ("" if it isn't known); None when it was ripped on its own."""
+        if run_file is not None:
+            src = rip_dir / run_file if run_file else None
         else:
             files = sorted(rip_dir.glob("*.mkv"), key=lambda p: p.stat().st_size, reverse=True)
             src = files[0] if files else None
         if src is None or not src.exists() or src.stat().st_size == 0:
             return None
         if code != 0:
-            # In a one-run rip, a non-zero exit means at least one title failed: drop the
+            # In a run of several titles, a non-zero exit means at least one failed: drop the
             # ones MakeMKV names, and any that came out much smaller than the disc says.
-            if not one_run or any(t.output_file in m and "fail" in m.lower() for m in messages):
+            if run_file is None or any(run_file in m and "fail" in m.lower() for m in messages):
                 return None
             if t.size_bytes and src.stat().st_size < 0.85 * t.size_bytes:
                 return None

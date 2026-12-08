@@ -265,30 +265,68 @@ class RipSummaryTests(unittest.TestCase):
         self.assertTrue(autorip.rip_summary(titles, autorip.EPISODES)[0].startswith("Nothing is ticked"))
 
 
-class OneRunTests(unittest.TestCase):
+def plan(pending, titles, scan_seconds, **kw):
+    return [(sorted(t.index for t in r.titles), r.minlength)
+            for r in autorip.plan_rip_runs(pending, titles, scan_seconds, **kw)]
+
+
+def tng_disc():
+    """TNG Season 5 Disc 1 as MakeMKV lists it: five 45-minute episodes, two 9:45 promo
+    reels, a 17:54 extra, a 2:52 clip and a pile of short ones."""
+    episodes = [(4, 2733), (5, 2740), (6, 2733), (7, 2736), (8, 2731)]
+    others = [(0, 585), (1, 585), (2, 172), (32, 1074)] + [(i, 10) for i in (3, 9, 10, 18, 19, 20, 21)]
+    return {i: autorip.Title(i, d, size_bytes=d * 3_300_000) for i, d in episodes + others}
+
+
+class RipRunTests(unittest.TestCase):
     def test_many_small_titles_rip_in_one_run(self):
         # Stash: 77 wanted titles; only a 1.5 MB warning isn't needed.
         titles = [autorip.Title(i, 60, size_bytes=50_000_000) for i in range(77)]
         titles.append(autorip.Title(77, 6, size_bytes=1_500_000))
-        self.assertTrue(autorip.rip_in_one_run(titles[:77], titles, scan_seconds=150))
+        self.assertEqual(plan(titles[:77], titles, scan_seconds=150), [(list(range(77)), 59)])
 
     def test_big_unneeded_play_all_title_is_skipped(self):
-        # Four episodes plus a 3 GB play-all title that would be copied for nothing.
+        # Four episodes plus a 3 GB play-all title that a minimum length can't leave out.
         episodes = [autorip.Title(i, 1560, size_bytes=750_000_000) for i in range(4)]
         titles = episodes + [autorip.Title(4, 6240, size_bytes=3_000_000_000)]
-        self.assertFalse(autorip.rip_in_one_run(episodes, titles, scan_seconds=20))
+        self.assertEqual(plan(episodes, titles, scan_seconds=20), [([i], None) for i in range(4)])
 
-    def test_lots_of_unneeded_video_rips_titles_separately(self):
-        # Stash 33: 4 wanted titles, ~3 GB of repeated pieces, a 2-minute disc opening. One pass
-        # would only win on a fast disc, so the slow-disc assumption keeps the rips separate.
+    def test_minimum_length_leaves_out_short_pieces(self):
+        # Stash 33: 4 wanted 10-minute titles and 3 GB of short repeated pieces. A minimum
+        # length keeps the pieces out, so one run wins even on a slow disc.
         wanted = [autorip.Title(i, 600, size_bytes=800_000_000) for i in range(4)]
         titles = wanted + [autorip.Title(4 + i, 100, size_bytes=100_000_000) for i in range(30)]
-        self.assertTrue(autorip.rip_in_one_run(wanted, titles, 128, bytes_per_second=8_000_000))
-        self.assertFalse(autorip.rip_in_one_run(wanted, titles, 128))
+        self.assertEqual(plan(wanted, titles, 128), [([0, 1, 2, 3], 599)])
+
+    def test_episodes_in_one_run_extras_on_their_own(self):
+        disc = tng_disc()
+        wanted = [disc[i] for i in (4, 5, 6, 7, 8, 0, 32)]   # the episodes, a promo reel and the extra
+        # Cutting at 17:53 keeps the other promo reel out; the wanted one is ripped separately.
+        self.assertEqual(plan(wanted, list(disc.values()), 60), [([4, 5, 6, 7, 8, 32], 1073), ([0], None)])
+
+    def test_unticked_episodes_that_cant_be_left_out(self):
+        disc = tng_disc()
+        # Re-ripping episodes 3-5 of a disc whose episodes 1 and 2 are done: one run would copy
+        # 18 GB of episodes for nothing, so each title is ripped on its own.
+        wanted = [disc[i] for i in (4, 5, 6)]
+        self.assertEqual(plan(wanted, list(disc.values()), 90), [([4], None), ([5], None), ([6], None)])
+
+    def test_cut_off_avoids_lengths_listed_exactly_at_it(self):
+        # A title listed at 9:59 could be a little over or under 600 s, so the cut-off moves below it.
+        titles = [autorip.Title(0, 1000), autorip.Title(1, 1000), autorip.Title(2, 999), autorip.Title(3, 998)]
+        self.assertEqual(autorip._safe_minlength(1000, titles), 997)
 
     def test_single_title_never_needs_a_full_run(self):
         titles = [autorip.Title(0, 1560), autorip.Title(1, 6)]
-        self.assertFalse(autorip.rip_in_one_run(titles[:1], titles, scan_seconds=150))
+        self.assertEqual(plan(titles[:1], titles, scan_seconds=150), [([0], None)])
+
+    def test_output_files_are_renumbered_like_makemkv(self):
+        titles = [autorip.Title(i, d, output_file=f"DISC_t{i:02}.mkv", source=f"0000{i}.mpls")
+                  for i, d in enumerate((10, 2700, 585, 2710))]
+        self.assertEqual(autorip.run_output_files(600, titles, {}), {1: "DISC_t00.mkv", 3: "DISC_t01.mkv"})
+        # MakeMKV's own "File X was added as title #N" wins over counting.
+        self.assertEqual(autorip.run_output_files(600, titles, {"00003.mpls": 4})[3], "DISC_t04.mkv")
+        self.assertEqual(autorip.run_output_files(0, titles, {})[2], "DISC_t02.mkv")
 
 
 class PreviewTests(unittest.TestCase):
@@ -436,7 +474,8 @@ class SessionTests(unittest.TestCase):
 
     def test_each_disc_is_ripped_in_one_makemkv_run(self):
         _, _, events = self.run_session(discs=2)
-        self.assertEqual(self.call_log.read_text().split(), ["all", "all"])
+        # The three ~26-minute episodes, with the 2-minute extra left out by a minimum length.
+        self.assertEqual(self.call_log.read_text().split(), ["all:1549", "all:1549"])
         logged = [p for k, p in events if k == "log"]
         self.assertFalse([line for line in logged if "was added" in line], "per-title scan chatter was logged")
 
@@ -452,7 +491,7 @@ class SessionTests(unittest.TestCase):
         self.assertIn(("ask", ("retry", "Great Chefs Disc 1 Episode 2.mkv")), events)
         self.assertEqual(len(list(out.glob("*.mkv"))), 3)
         # One pass for the disc, then only the failed title again.
-        self.assertEqual(self.call_log.read_text().split(), ["all", "1"])
+        self.assertEqual(self.call_log.read_text().split(), ["all:1549", "1:0"])
 
     def test_episodes_in_play_all_order_with_bonus(self):
         # DVD titles 1-6 on the fake disc; title 5 is a Play All title holding 4, 2 and 1.
