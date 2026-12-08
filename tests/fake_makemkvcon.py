@@ -2,12 +2,14 @@
 fake TV DVD and writes small fake .mkv files.
 
 Set FAKE_FAIL_ONCE to a marker-file path to make title 1 fail on its first rip,
-and FAKE_CALL_LOG to a file path to record each rip command as "title:minlength".
+FAKE_CALL_LOG to a file path to record each rip command as "title:minlength", and
+FAKE_HANG_AT to a marker-file path to make a rip hang partway through title 2.
 Like MakeMKV, a minimum length renumbers the titles that are left.
 """
 
 import os
 import sys
+import time
 from pathlib import Path
 
 # (duration in seconds, segment map) for each title on the fake disc:
@@ -64,6 +66,11 @@ def main(argv):
             print(f"PRGV:{p},{p},65536")
         for title in titles:
             name = f"FAKE_DISC_t{title:02}.mkv"
+            if (hang := os.environ.get("FAKE_HANG_AT")) and title == 2:
+                # Stuck partway through title 2, like a drive retrying a damaged spot.
+                (out / name).write_text("partial")
+                Path(hang).write_text("hanging")
+                time.sleep(60)
             if marker and title == 1 and not os.path.exists(marker):
                 Path(marker).write_text("failed once")
                 print(f'MSG:5003,0,2,"Failed to save title {title} to file {name}","",""')

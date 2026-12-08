@@ -609,6 +609,15 @@ def run_output_files(minlength: int, all_titles: list[Title], added: dict[str, i
     return names
 
 
+def finished_before_stop(outputs: dict[int, str], rip_dir: Path) -> dict[int, str]:
+    """The run's files that MakeMKV finished before it was stopped. It saves titles in order,
+    so the highest-numbered file on disk is the one it was still writing, and is left out."""
+    present = {i: name for i, name in outputs.items() if (rip_dir / name).exists()}
+    if present:
+        del present[max(present, key=lambda i: int(re.search(r"_t(\d+)\.mkv$", present[i])[1]))]
+    return present
+
+
 def unique_path(path: Path) -> Path:
     if not path.exists():
         return path
@@ -1208,15 +1217,22 @@ class RipSession:
 
             code = self.mkv.rip(self.cfg.drive.index, "all" if one_run else batch[0].index, rip_dir, on_line,
                                 minlength=run.minlength or 0)
-            self._check_stop()
+            # Stopped during a run of several episodes: keep the ones MakeMKV had finished.
+            stopped = self._stop.is_set()
+            if stopped and not (one_run and mode != WHOLE):
+                raise Stopped
             self._log_speed(rip_dir, copy_started, code)
             if one_run:
                 added = {m[1]: int(m[2]) for m in (re.match(r"File (\S+) was added as title #(\d+)", s)
                                                    for s in messages) if m}
                 outputs = run_output_files(run.minlength, all_titles, added)
+                if stopped:
+                    outputs = finished_before_stop(outputs, rip_dir)
             for t in batch:
                 name = f"part {t.part} of {t.filename}" if mode == WHOLE else t.filename
                 src = self._ripped_file(t, rip_dir, outputs.get(t.index, "") if one_run else None, code, messages)
+                if src is None and stopped:
+                    continue
                 if src is None:
                     self.log(f"  FAILED: title {t.index} -> {name} (MakeMKV exit code {code})")
                     self.emit("row", (t.index, "FAILED"))
@@ -1232,6 +1248,10 @@ class RipSession:
                         self.log(f"  {t.filename} already existed, so this one was saved as {dest.name}")
                     self.log(f"  Saved {dest}")
                 self.emit("row", (t.index, "Ripped" if mode == WHOLE else "Saved"))
+            if stopped:
+                self.log(f"  Stopped during Disc {disc_no}. The files saved above are kept; the disc isn't "
+                         "counted as done, so untick them if you rip it again.")
+                raise Stopped
         shutil.rmtree(rip_dir, ignore_errors=True)
         self.emit("progress", (1.0, "Done"))
         return failed

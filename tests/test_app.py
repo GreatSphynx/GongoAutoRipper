@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -423,13 +424,18 @@ class DvdCommandTests(unittest.TestCase):
 
 
 class SessionTests(unittest.TestCase):
-    def run_session(self, discs, mode=autorip.EPISODES, order=None, review_choice=None, fail_once=False):
+    def run_session(self, discs, mode=autorip.EPISODES, order=None, review_choice=None, fail_once=False,
+                    stop_while_hung=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name) / "Great Chefs"
         self.call_log = Path(tmp.name) / "calls.txt"
         os.environ["FAKE_CALL_LOG"] = str(self.call_log)
         self.addCleanup(os.environ.pop, "FAKE_CALL_LOG", None)
+        hung = Path(tmp.name) / "hung.marker"
+        if stop_while_hung:
+            os.environ["FAKE_HANG_AT"] = str(hung)
+            self.addCleanup(os.environ.pop, "FAKE_HANG_AT", None)
         if fail_once:
             os.environ["FAKE_FAIL_ONCE"] = str(Path(tmp.name) / "failed.marker")
             self.addCleanup(os.environ.pop, "FAKE_FAIL_ONCE", None)
@@ -457,7 +463,13 @@ class SessionTests(unittest.TestCase):
                                      analyzer=lambda letter, available=None: (order, "test order"))
         session.poll_interval = session.spinup_delay = 0.01
         session.start()
-        self.assertTrue(drive.all_done.wait(60), "session did not finish the discs")
+        if stop_while_hung:
+            deadline = time.monotonic() + 60
+            while not hung.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(hung.exists(), "the rip never hung")
+        else:
+            self.assertTrue(drive.all_done.wait(60), "session did not finish the discs")
         session.stop()
         session.thread.join(10)
         self.assertNotIn("fatal", [k for k, _ in events], events)
@@ -492,6 +504,15 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(list(out.glob("*.mkv"))), 3)
         # One pass for the disc, then only the failed title again.
         self.assertEqual(self.call_log.read_text().split(), ["all:1549", "1:0"])
+
+    def test_stop_keeps_episodes_finished_in_the_run(self):
+        out, session, events = self.run_session(discs=1, stop_while_hung=True)
+        self.assertFalse(session.running)
+        # Episodes 1 and 2 were done; MakeMKV was still writing episode 3.
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ["Great Chefs Disc 1 Episode 1.mkv", "Great Chefs Disc 1 Episode 2.mkv"])
+        self.assertEqual((session.disc, session.episode), (1, 1))
+        self.assertIn("Session stopped.", [p for k, p in events if k == "log"])
 
     def test_episodes_in_play_all_order_with_bonus(self):
         # DVD titles 1-6 on the fake disc; title 5 is a Play All title holding 4, 2 and 1.
