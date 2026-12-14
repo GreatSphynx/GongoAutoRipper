@@ -142,6 +142,25 @@ class PlanTests(unittest.TestCase):
                                  (2, "Great Chefs Disc 1 Episode 3.mkv"), (5, "Great Chefs Disc 1 Bonus 1.mkv")])
 
 
+class ContainerTests(unittest.TestCase):
+    """dvdnav.drop_small_containers: is a title that holds another one really a Play All?"""
+
+    def test_episodes_inside_a_play_all_title(self):
+        cells_of = {1: ["op", "e1", "e2", "e3", "ed"], 2: ["e1"], 3: ["e2"], 4: ["e3"]}
+        seconds = {"op": 90, "e1": 1200, "e2": 1200, "e3": 1200, "ed": 80}
+        containers, inside, duplicates = {1}, {2: 1, 3: 2, 4: 3}, set()
+        dvdnav.drop_small_containers(containers, inside, duplicates, cells_of, seconds)
+        self.assertEqual((containers, inside, duplicates), ({1}, {2: 1, 3: 2, 4: 3}, set()))
+
+    def test_rundim_credits_on_their_own_dont_make_a_play_all(self):
+        # One title holds the opening, four episodes and the ending; title 2 is only the ending.
+        cells_of = {1: ["op", "e1", "e2", "e3", "e4", "ed"], 2: ["ed"]}
+        seconds = {"op": 88, "e1": 1232, "e2": 1204, "e3": 1186, "e4": 1137, "ed": 79}
+        containers, inside, duplicates = {1}, {2: 5}, set()
+        dvdnav.drop_small_containers(containers, inside, duplicates, cells_of, seconds)
+        self.assertEqual((containers, inside, duplicates), (set(), {}, {2}))
+
+
 class CompleteCoverTests(unittest.TestCase):
     """dvdnav.complete_cover on simplified versions of real discs. Cells are named by letter."""
 

@@ -735,6 +735,7 @@ class DiscOrder:
 
 
 MIN_NEW_SECONDS = 1.0  # anything shorter is blank padding, not content
+CONTAINER_SHARE = 0.5  # a Play All title is at least this much titles that also exist on their own
 
 
 def complete_cover(title_cells: dict[int, list[tuple]], cell_seconds: dict[tuple, float],
@@ -806,6 +807,21 @@ def complete_cover(title_cells: dict[int, list[tuple]], cell_seconds: dict[tuple
     return chosen, set(extras), left_out, repeats
 
 
+def drop_small_containers(containers: set[int], inside: dict[int, int], duplicates: set[int],
+                          cells_of: dict[int, list[tuple]], cell_seconds: dict[tuple, float]) -> None:
+    """A Play All title is mostly made of the titles inside it. One that only shares a small
+    piece with another title (say, the end credits on their own) is a main title, not a Play
+    All: the title inside it just repeats part of it."""
+    for owner in list(containers):
+        held = [n for n in inside if set(cells_of[n]) <= set(cells_of[owner])]
+        covered = sum(cell_seconds.get(k, 0.0) for k in {k for n in held for k in cells_of[n]})
+        if covered < CONTAINER_SHARE * sum(cell_seconds.get(k, 0.0) for k in set(cells_of[owner])):
+            containers.discard(owner)
+            for n in held:
+                del inside[n]
+                duplicates.add(n)
+
+
 def _cell_seconds(disc: Disc) -> dict[tuple, float]:
     seconds = {}
     for t in disc.titles:
@@ -858,6 +874,8 @@ def analyze(root: str | Path, available: set[int] | None = None) -> DiscOrder | 
             inside[t.number] = position[keys[0]]
         else:
             duplicates.add(t.number)
+    cell_seconds = _cell_seconds(disc)
+    drop_small_containers(containers, inside, duplicates, cells_of, cell_seconds)
     intro = {p.title for p in result.intro if p.title and p.title not in playall} if result else set()
     if len(playall) < 2 and not containers:
         playall, sequence, inside, duplicates = [], [], {}, set()  # one ordinary title playing isn't a Play All
@@ -871,7 +889,7 @@ def analyze(root: str | Path, available: set[int] | None = None) -> DiscOrder | 
             note = (f"from the disc's Play All menu ({len(playall)} titles in order)"
                     f"{f'; {bonus} bonus title(s) not in Play All' if bonus else ''}")
 
-    complete, extras, left_out, repeats = complete_cover(cells_of, _cell_seconds(disc), playall, sequence, intro,
+    complete, extras, left_out, repeats = complete_cover(cells_of, cell_seconds, playall, sequence, intro,
                                                          available)
     if not complete and not playall:
         return None
