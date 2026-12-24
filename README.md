@@ -57,6 +57,7 @@ The default mode is set per show, and you can switch it for a single disc while 
 - **Clean joins:** before merging, short audio tracks are padded to the video length so title cards don't flash past in the joined file.
 - **Preview frames:** a start, middle and end frame for each DVD title. Most commercial DVDs are copy-protected (CSS). Previews of those need libdvdcss, a free library from VideoLAN. It isn't included. The first time previews are switched on, the app offers to download and install it with one click on Windows, or shows the install command on macOS and Linux. Ripping never needs it.
 - **Retry:** failed titles can be retried after cleaning the disc. Their episode numbers stay reserved.
+- **Stop:** stopping in the middle of a disc keeps the files that had finished ripping.
 - **Rip indicator:** while a disc is ripping, the app icon plays the flame animation: in the taskbar on Windows, the Dock on macOS, and the window icon on Linux (X11; most Wayland desktops keep the still icon).
 - Dark and light themes, and tooltips on every setting.
 
@@ -141,7 +142,7 @@ Settings, the log, preview frames and a downloaded libdvdcss are stored in `%APP
 
 ```
 pip install pyinstaller -r requirements.txt
-python build.py --tools --version 1.0.0
+python build.py --tools --version 1.1.0
 ```
 
 This builds a standalone app for the system it runs on, in `dist/`. `--tools` first downloads the programs the full package includes (see [Download](#download)), then builds both the lite and full packages.

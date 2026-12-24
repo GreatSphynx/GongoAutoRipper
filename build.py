@@ -1,6 +1,6 @@
 """Build a standalone GongoAutoRipper for the system this runs on.
 
-    python build.py --tools --version 1.0.0
+    python build.py --tools --version 1.1.0
 
 --tools downloads the programs bundled with the build into tools/ first:
   Windows: ffmpeg, MKVToolNix (mkvmerge, mkvextract)
