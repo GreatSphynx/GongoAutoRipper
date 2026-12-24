@@ -169,11 +169,16 @@ class ProviderParsingTests(unittest.TestCase):
                 {"sourceFile": "01", "duration": "0:42:36", "itemType": "Episode", "season": "1", "episode": "1",
                  "description": "12:00 A.M.-1:00 A.M."},
                 {"sourceFile": "05", "duration": "0:01:00", "itemType": "", "season": "", "episode": "",
-                 "description": ""}]}}]}]}]}}}
+                 "description": ""},
+                {"sourceFile": "00013.mpls", "duration": "0:40:00", "itemType": "Extra", "season": "1",
+                 "episode": "", "description": "The Making of 24.mkv"}]}}]}]}]}}}
         with self.fake_get({"graphql": body}):
             match = lookup.discdb_lookup("ABC")
         self.assertEqual((match.title, match.year, match.kind, match.release), ("24", "2001", "tv", "Season 1"))
-        self.assertEqual(list(match.titles), ["01"])
+        self.assertEqual(list(match.titles), ["01", "00013.mpls"])
+        self.assertEqual(match.titles["01"].description, "12:00 A.M.-1:00 A.M.")
+        # A description entered with the extension doesn't become "….mkv.mkv".
+        self.assertEqual(match.titles["00013.mpls"].description, "The Making of 24")
 
 
 if __name__ == "__main__":

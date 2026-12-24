@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import struct
 import urllib.error
 import urllib.parse
@@ -214,8 +215,11 @@ def discdb_lookup(hash_: str) -> DiscMatch | None:
                 disc = d.get("disc") or {}
                 if disc.get("contentHash") != hash_:
                     continue
+                # Some descriptions were entered with the file extension on the end.
                 titles = {t["sourceFile"]: DiscTitle(t.get("itemType") or "", t.get("season") or "",
-                                                     t.get("episode") or "", t.get("description") or "",
+                                                     t.get("episode") or "",
+                                                     re.sub(r"\.mkv$", "", (t.get("description") or "").strip(),
+                                                            flags=re.I),
                                                      t.get("duration") or "")
                           for t in disc.get("titles") or [] if t.get("sourceFile") and t.get("itemType")}
                 kind = "tv" if (item.get("type") or "").lower() == "series" else "movie"
